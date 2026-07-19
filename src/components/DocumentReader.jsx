@@ -2,6 +2,27 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Play, Volume2, BookOpen, ChevronLeft, ChevronRight, Check, Plus, Edit2, Trash2 } from 'lucide-react';
 
 const API_BASE = 'http://localhost:5000/api/v1';
+const PARAGRAPHS_PER_PAGE = 10;
+
+const getPageContentRange = (content, page) => {
+  const parts = content.split(/(\n+)/);
+  const paragraphCount = Math.ceil(parts.length / 2);
+  const firstParagraph = Math.min(page * PARAGRAPHS_PER_PAGE, paragraphCount - 1);
+  const lastParagraph = Math.min(firstParagraph + PARAGRAPHS_PER_PAGE, paragraphCount);
+
+  let start = 0;
+  for (let index = 0; index < firstParagraph * 2; index += 1) {
+    start += parts[index].length;
+  }
+
+  let end = start;
+  const lastPartIndex = (lastParagraph - 1) * 2;
+  for (let index = firstParagraph * 2; index <= lastPartIndex; index += 1) {
+    end += parts[index].length;
+  }
+
+  return { start, end, content: content.slice(start, end) };
+};
 
 export default function DocumentReader({ token, documentId, settings, onSelectDocument }) {
   const [docData, setDocData] = useState(null);
@@ -21,6 +42,13 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
   const [fontFamily, setFontFamily] = useState(settings?.font_family || 'sans-serif');
   const [lineHeight, setLineHeight] = useState(settings?.line_height || 1.6);
   const [margins, setMargins] = useState(settings?.margins || 'normal');
+
+  // Edit document states
+  const [isEditingDocText, setIsEditingDocText] = useState(false);
+  const [editableTitle, setEditableTitle] = useState('');
+  const [editableContent, setEditableContent] = useState('');
+  const [editingPage, setEditingPage] = useState(0);
+  const [savingDocText, setSavingDocText] = useState(false);
 
   // Progress tracking
   const [paragraphIndex, setParagraphIndex] = useState(0);
@@ -47,7 +75,7 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
       setDocData(data.document);
       const lastParagraph = data.progress?.last_paragraph_index || 0;
       setParagraphIndex(lastParagraph);
-      setCurrentPage(Math.floor(lastParagraph / 10));
+      setCurrentPage(Math.floor(lastParagraph / PARAGRAPHS_PER_PAGE));
 
       // 2. Fetch vocabulary list to build map for word highlighting
       const vocabRes = await fetch(`${API_BASE}/vocabulary`, {
@@ -66,6 +94,58 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
       setError('Impossibile caricare il documento.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSaveDocText = async () => {
+    if (!editableTitle.trim()) {
+      alert('Il titolo non può essere vuoto.');
+      return;
+    }
+    if (!editableContent.trim()) {
+      alert('Il contenuto non può essere vuoto.');
+      return;
+    }
+    setSavingDocText(true);
+    try {
+      const updatedTitle = editableTitle.trim();
+      const originalContent = docData.content;
+      const { start, end } = getPageContentRange(originalContent, editingPage);
+      const updatedFullContent = `${originalContent.slice(0, start)}${editableContent}${originalContent.slice(end)}`;
+
+      const res = await fetch(`${API_BASE}/documents/${documentId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          title: updatedTitle,
+          content: updatedFullContent
+        })
+      });
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || 'Failed to update document');
+      }
+
+      setDocData(prev => ({
+        ...prev,
+        title: updatedTitle,
+        content: updatedFullContent
+      }));
+
+      const updatedPageCount = Math.max(1, Math.ceil(updatedFullContent.split(/\n+/).length / PARAGRAPHS_PER_PAGE));
+      const nextPage = Math.min(editingPage, updatedPageCount - 1);
+      setCurrentPage(nextPage);
+      setParagraphIndex(nextPage * PARAGRAPHS_PER_PAGE);
+      setIsEditingDocText(false);
+    } catch (err) {
+      console.error(err);
+      alert(`Errore durante il salvataggio del documento: ${err.message}`);
+    } finally {
+      setSavingDocText(false);
     }
   };
 
@@ -122,7 +202,7 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
   }, [docData]);
 
   const totalParagraphs = parsedParagraphs.length;
-  const totalPages = Math.ceil(totalParagraphs / 10) || 1;
+  const totalPages = Math.ceil(totalParagraphs / PARAGRAPHS_PER_PAGE) || 1;
 
   const saveProgress = async () => {
     if (!documentId || timeAccumulator.current === 0) return;
@@ -133,7 +213,7 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
     const { currentPage: currPage, paragraphIndex: currParaIdx } = progressStateRef.current;
 
     // Calculate progress percentage
-    const totalPagesVal = Math.ceil(parsedParagraphs.length / 10) || 1;
+    const totalPagesVal = Math.ceil(parsedParagraphs.length / PARAGRAPHS_PER_PAGE) || 1;
     const percentage = totalPagesVal > 1 
       ? Math.min(100, Math.round((currPage / (totalPagesVal - 1)) * 100))
       : 100;
@@ -160,7 +240,7 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
   useEffect(() => {
     if (docData && readerRef.current) {
       const paragraphs = readerRef.current.querySelectorAll('.reader-paragraph');
-      const localIndex = paragraphIndex % 10;
+      const localIndex = paragraphIndex % PARAGRAPHS_PER_PAGE;
       if (paragraphs && paragraphs[localIndex]) {
         paragraphs[localIndex].scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
@@ -571,7 +651,7 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
     if (currentPage > 0) {
       const prevPage = currentPage - 1;
       setCurrentPage(prevPage);
-      setParagraphIndex(prevPage * 10);
+      setParagraphIndex(prevPage * PARAGRAPHS_PER_PAGE);
       if (readerRef.current) {
         readerRef.current.scrollTop = 0;
       }
@@ -582,7 +662,7 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
     if (currentPage < totalPages - 1) {
       const nextPage = currentPage + 1;
       setCurrentPage(nextPage);
-      setParagraphIndex(nextPage * 10);
+      setParagraphIndex(nextPage * PARAGRAPHS_PER_PAGE);
       if (readerRef.current) {
         readerRef.current.scrollTop = 0;
       }
@@ -593,8 +673,8 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
   const renderTextContent = () => {
     if (!docData || parsedParagraphs.length === 0) return null;
 
-    const startIndex = currentPage * 10;
-    const endIndex = Math.min(startIndex + 10, parsedParagraphs.length);
+    const startIndex = currentPage * PARAGRAPHS_PER_PAGE;
+    const endIndex = Math.min(startIndex + PARAGRAPHS_PER_PAGE, parsedParagraphs.length);
     const visibleParagraphs = parsedParagraphs.slice(startIndex, endIndex);
 
     return visibleParagraphs.map(({ pIdx, sentences }) => {
@@ -660,6 +740,21 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
           <h1 style={{ fontSize: '1.6rem' }}>{docData?.title}</h1>
         </div>
         <div style={{ display: 'flex', gap: '10px' }}>
+          {!isEditingDocText && (
+            <button
+              className="btn btn-secondary"
+              onClick={() => {
+                setEditableTitle(docData?.title || '');
+                const pageRange = getPageContentRange(docData?.content || '', currentPage);
+                setEditingPage(currentPage);
+                setEditableContent(pageRange.content);
+                setIsEditingDocText(true);
+              }}
+              title="Modifica il documento"
+            >
+              <Edit2 size={18} /> Modifica Testo
+            </button>
+          )}
           <button
             className="btn btn-secondary"
             onClick={() => handleSpeak(docData?.content?.substring(0, 500), docData?.source_language)}
@@ -672,41 +767,90 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
 
       <div className="reader-container">
         
-        {/* Left Column: Text Panel & Pagination */}
+        {/* Left Column: Text Panel & Pagination / Edit mode */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '15px', width: '100%' }}>
-          <div 
-            ref={readerRef}
-            className={`glass-panel reader-text-wrapper font-${fontFamily} size-${fontSize === 14 ? 'small' : fontSize === 22 ? 'large' : fontSize === 26 ? 'xlarge' : 'medium'} line-${lineHeight.toString().replace('.', '-')} margin-${margins}`}
-            style={{ height: '70vh', overflowY: 'auto' }}
-            onMouseUp={handleTextSelection}
-            onTouchEnd={handleTextSelection}
-          >
-            {renderTextContent()}
-          </div>
-
-          {/* Pagination Controls */}
-          {totalPages > 1 && (
-            <div className="glass-panel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 24px', borderRadius: '12px' }}>
-              <button 
-                className="btn btn-secondary" 
-                style={{ padding: '6px 12px', display: 'flex', alignItems: 'center', gap: '5px', opacity: currentPage === 0 ? 0.5 : 1, cursor: currentPage === 0 ? 'not-allowed' : 'pointer' }}
-                onClick={handlePrevPage}
-                disabled={currentPage === 0}
-              >
-                <ChevronLeft size={16} /> Precedente
-              </button>
-              <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 500 }}>
-                Pagina {currentPage + 1} di {totalPages}
-              </span>
-              <button 
-                className="btn btn-secondary" 
-                style={{ padding: '6px 12px', display: 'flex', alignItems: 'center', gap: '5px', opacity: currentPage === totalPages - 1 ? 0.5 : 1, cursor: currentPage === totalPages - 1 ? 'not-allowed' : 'pointer' }}
-                onClick={handleNextPage}
-                disabled={currentPage === totalPages - 1}
-              >
-                Successiva <ChevronRight size={16} />
-              </button>
+          {isEditingDocText ? (
+            <div className="glass-panel" style={{ padding: '30px', display: 'flex', flexDirection: 'column', gap: '20px', minHeight: '70vh' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-muted)' }}>Titolo Documento</label>
+                <input
+                  type="text"
+                  className="form-control"
+                  style={{ fontSize: '1.2rem', padding: '10px 15px', background: 'rgba(255,255,255,0.05)', color: '#fff', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px' }}
+                  value={editableTitle}
+                  onChange={(e) => setEditableTitle(e.target.value)}
+                  placeholder="Inserisci il titolo..."
+                />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
+                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-muted)' }}>Contenuto pagina {editingPage + 1}</label>
+                <textarea
+                  className="form-control"
+                  style={{ flex: 1, minHeight: '40vh', padding: '15px', background: 'rgba(255,255,255,0.05)', color: '#fff', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', fontFamily: 'inherit', fontSize: '1rem', lineHeight: '1.6', resize: 'vertical' }}
+                  value={editableContent}
+                  onChange={(e) => setEditableContent(e.target.value)}
+                  placeholder="Scrivi o incolla il testo della pagina qui..."
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end' }}>
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => setIsEditingDocText(false)}
+                  disabled={savingDocText}
+                >
+                  Annulla
+                </button>
+                <button
+                  className="btn btn-primary"
+                  onClick={handleSaveDocText}
+                  disabled={savingDocText}
+                  style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+                >
+                  {savingDocText ? 'Salvataggio...' : (
+                    <>
+                      <Check size={18} /> Salva Modifiche
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
+          ) : (
+            <>
+              <div
+                ref={readerRef}
+                className={`glass-panel reader-text-wrapper font-${fontFamily} size-${fontSize === 14 ? 'small' : fontSize === 22 ? 'large' : fontSize === 26 ? 'xlarge' : 'medium'} line-${lineHeight.toString().replace('.', '-')} margin-${margins}`}
+                style={{ height: '70vh', overflowY: 'auto' }}
+                onMouseUp={handleTextSelection}
+                onTouchEnd={handleTextSelection}
+              >
+                {renderTextContent()}
+              </div>
+
+              {/* Pagination Controls */}
+              {totalPages > 1 && (
+                <div className="glass-panel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 24px', borderRadius: '12px' }}>
+                  <button
+                    className="btn btn-secondary"
+                    style={{ padding: '6px 12px', display: 'flex', alignItems: 'center', gap: '5px', opacity: currentPage === 0 ? 0.5 : 1, cursor: currentPage === 0 ? 'not-allowed' : 'pointer' }}
+                    onClick={handlePrevPage}
+                    disabled={currentPage === 0}
+                  >
+                    <ChevronLeft size={16} /> Precedente
+                  </button>
+                  <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 500 }}>
+                    Pagina {currentPage + 1} di {totalPages}
+                  </span>
+                  <button
+                    className="btn btn-secondary"
+                    style={{ padding: '6px 12px', display: 'flex', alignItems: 'center', gap: '5px', opacity: currentPage === totalPages - 1 ? 0.5 : 1, cursor: currentPage === totalPages - 1 ? 'not-allowed' : 'pointer' }}
+                    onClick={handleNextPage}
+                    disabled={currentPage === totalPages - 1}
+                  >
+                    Successiva <ChevronRight size={16} />
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
 

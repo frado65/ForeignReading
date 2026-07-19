@@ -260,6 +260,30 @@ app.post('/api/v1/documents', authenticateToken, async (req, res) => {
   }
 });
 
+// Update Document (Title and Content)
+app.put('/api/v1/documents/:id', authenticateToken, async (req, res) => {
+  const { title, content } = req.body;
+  if (typeof title !== 'string' || typeof content !== 'string' || !title.trim() || !content.trim()) {
+    return res.status(400).json({ error: 'Title and content are required' });
+  }
+
+  try {
+    const normalizedTitle = title.trim();
+    const result = await dbRun(
+      'UPDATE documents SET title = ?, content = ? WHERE id = ? AND user_id = ?',
+      [normalizedTitle, content, req.params.id, req.user.id]
+    );
+
+    if (result.changes === 0) {
+      return res.status(404).json({ error: 'Document not found or unauthorized' });
+    }
+
+    res.json({ success: true, document: { id: req.params.id, title: normalizedTitle, content } });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to update document: ' + err.message });
+  }
+});
+
 // Delete Document
 app.delete('/api/v1/documents/:id', authenticateToken, async (req, res) => {
   try {
