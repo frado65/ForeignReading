@@ -205,6 +205,10 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
         })
       });
 
+      if (!response.ok) {
+        throw new Error('Translation failed');
+      }
+
       const data = await response.json();
 
       setPopupData({
@@ -276,6 +280,10 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
           targetLanguage: settings?.native_language || 'it'
         })
       });
+
+      if (!response.ok) {
+        throw new Error('Translation failed');
+      }
 
       const data = await response.json();
 
