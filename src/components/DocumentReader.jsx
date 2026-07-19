@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Play, Volume2, BookOpen, ChevronLeft, Check, Plus, Edit2, Trash2 } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { Play, Volume2, BookOpen, ChevronLeft, ChevronRight, Check, Plus, Edit2, Trash2 } from 'lucide-react';
 
 const API_BASE = 'http://localhost:5000/api/v1';
 
@@ -24,9 +24,15 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
 
   // Progress tracking
   const [paragraphIndex, setParagraphIndex] = useState(0);
+  const [currentPage, setCurrentPage] = useState(0);
   const readerRef = useRef(null);
   const timeAccumulator = useRef(0);
   const timerId = useRef(null);
+
+  const progressStateRef = useRef({ currentPage: 0, paragraphIndex: 0 });
+  useEffect(() => {
+    progressStateRef.current = { currentPage, paragraphIndex };
+  }, [currentPage, paragraphIndex]);
 
   // Load document and vocabulary
   const loadDocument = async () => {
@@ -39,7 +45,9 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
       });
       const data = await docRes.json();
       setDocData(data.document);
-      setParagraphIndex(data.progress?.last_paragraph_index || 0);
+      const lastParagraph = data.progress?.last_paragraph_index || 0;
+      setParagraphIndex(lastParagraph);
+      setCurrentPage(Math.floor(lastParagraph / 10));
 
       // 2. Fetch vocabulary list to build map for word highlighting
       const vocabRes = await fetch(`${API_BASE}/vocabulary`, {
@@ -84,22 +92,51 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
     };
   }, [documentId]);
 
+  // Memoized tokenized content
+  const parsedParagraphs = useMemo(() => {
+    if (!docData) return [];
+    const paragraphs = docData.content.split(/\n+/);
+    return paragraphs.map((paraText, pIdx) => {
+      const sentences = paraText.split(/(?<=[.?!])\s+/);
+      return {
+        pIdx,
+        sentences: sentences.map((sentText, sIdx) => {
+          const tokens = sentText.split(/(\b\w+(?:'\w+)?\b)/g);
+          return {
+            sIdx,
+            sentText,
+            tokens: tokens.map((tok, tIdx) => {
+              const isWord = /\w+/.test(tok);
+              const cleanWord = isWord ? tok.replace(/[^\w']/g, '') : null;
+              return {
+                tIdx,
+                tok,
+                isWord,
+                cleanWord
+              };
+            })
+          };
+        })
+      };
+    });
+  }, [docData]);
+
+  const totalParagraphs = parsedParagraphs.length;
+  const totalPages = Math.ceil(totalParagraphs / 10) || 1;
+
   const saveProgress = async () => {
     if (!documentId || timeAccumulator.current === 0) return;
 
     const timeToSend = timeAccumulator.current;
     timeAccumulator.current = 0; // reset local count
 
+    const { currentPage: currPage, paragraphIndex: currParaIdx } = progressStateRef.current;
+
     // Calculate progress percentage
-    let percentage = 0.0;
-    if (readerRef.current) {
-      const scrollHeight = readerRef.current.scrollHeight;
-      const clientHeight = readerRef.current.clientHeight;
-      const scrollTop = readerRef.current.scrollTop;
-      percentage = scrollHeight > clientHeight 
-        ? Math.min(100, Math.round((scrollTop / (scrollHeight - clientHeight)) * 100))
-        : 100;
-    }
+    const totalPagesVal = Math.ceil(parsedParagraphs.length / 10) || 1;
+    const percentage = totalPagesVal > 1 
+      ? Math.min(100, Math.round((currPage / (totalPagesVal - 1)) * 100))
+      : 100;
 
     try {
       await fetch(`${API_BASE}/documents/${documentId}/progress`, {
@@ -109,7 +146,7 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
           'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify({
-          lastParagraphIndex: paragraphIndex,
+          lastParagraphIndex: currParaIdx,
           progressPercentage: percentage,
           additionalReadingTimeSeconds: timeToSend
         })
@@ -123,8 +160,9 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
   useEffect(() => {
     if (docData && readerRef.current) {
       const paragraphs = readerRef.current.querySelectorAll('.reader-paragraph');
-      if (paragraphs && paragraphs[paragraphIndex]) {
-        paragraphs[paragraphIndex].scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const localIndex = paragraphIndex % 10;
+      if (paragraphs && paragraphs[localIndex]) {
+        paragraphs[localIndex].scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }
   }, [docData]);
@@ -529,16 +567,37 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
     );
   }
 
-  // Tokenize text helper: Splits by paragraphs, then sentences, then word/punctuation tokens
+  const handlePrevPage = () => {
+    if (currentPage > 0) {
+      const prevPage = currentPage - 1;
+      setCurrentPage(prevPage);
+      setParagraphIndex(prevPage * 10);
+      if (readerRef.current) {
+        readerRef.current.scrollTop = 0;
+      }
+    }
+  };
+
+  const handleNextPage = () => {
+    if (currentPage < totalPages - 1) {
+      const nextPage = currentPage + 1;
+      setCurrentPage(nextPage);
+      setParagraphIndex(nextPage * 10);
+      if (readerRef.current) {
+        readerRef.current.scrollTop = 0;
+      }
+    }
+  };
+
+  // Render visible page content from memoized paragraphs
   const renderTextContent = () => {
-    if (!docData) return null;
+    if (!docData || parsedParagraphs.length === 0) return null;
 
-    const paragraphs = docData.content.split(/\n+/);
+    const startIndex = currentPage * 10;
+    const endIndex = Math.min(startIndex + 10, parsedParagraphs.length);
+    const visibleParagraphs = parsedParagraphs.slice(startIndex, endIndex);
 
-    return paragraphs.map((paraText, pIdx) => {
-      // Split into sentences using punctuation lookahead
-      const sentences = paraText.split(/(?<=[.?!])\s+/);
-
+    return visibleParagraphs.map(({ pIdx, sentences }) => {
       return (
         <p 
           key={pIdx} 
@@ -546,18 +605,13 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
           onClick={() => setParagraphIndex(pIdx)}
           style={{ opacity: paragraphIndex === pIdx ? 1 : 0.85 }}
         >
-          {sentences.map((sentText, sIdx) => {
-            // Regex to divide words and everything else (spaces/punctuation)
-            const tokens = sentText.split(/(\b\w+(?:'\w+)?\b)/g);
+          {sentences.map(({ sIdx, tokens, sentText }) => {
             const sentenceContext = sentText.trim();
 
             return (
               <span key={sIdx} className="reader-sentence">
-                {tokens.map((tok, tIdx) => {
-                  const isWord = /\w+/.test(tok);
-
+                {tokens.map(({ tIdx, tok, isWord, cleanWord }) => {
                   if (isWord) {
-                    const cleanWord = tok.replace(/[^\w']/g, '');
                     const lowerWord = cleanWord.toLowerCase();
                     const vocabEntry = vocabMap[lowerWord];
                     
@@ -618,15 +672,42 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
 
       <div className="reader-container">
         
-        {/* Main Text Panel */}
-        <div 
-          ref={readerRef}
-          className={`glass-panel reader-text-wrapper font-${fontFamily} size-${fontSize === 14 ? 'small' : fontSize === 22 ? 'large' : fontSize === 26 ? 'xlarge' : 'medium'} line-${lineHeight.toString().replace('.', '-')} margin-${margins}`}
-          style={{ height: '75vh', overflowY: 'auto' }}
-          onMouseUp={handleTextSelection}
-          onTouchEnd={handleTextSelection}
-        >
-          {renderTextContent()}
+        {/* Left Column: Text Panel & Pagination */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '15px', width: '100%' }}>
+          <div 
+            ref={readerRef}
+            className={`glass-panel reader-text-wrapper font-${fontFamily} size-${fontSize === 14 ? 'small' : fontSize === 22 ? 'large' : fontSize === 26 ? 'xlarge' : 'medium'} line-${lineHeight.toString().replace('.', '-')} margin-${margins}`}
+            style={{ height: '70vh', overflowY: 'auto' }}
+            onMouseUp={handleTextSelection}
+            onTouchEnd={handleTextSelection}
+          >
+            {renderTextContent()}
+          </div>
+
+          {/* Pagination Controls */}
+          {totalPages > 1 && (
+            <div className="glass-panel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 24px', borderRadius: '12px' }}>
+              <button 
+                className="btn btn-secondary" 
+                style={{ padding: '6px 12px', display: 'flex', alignItems: 'center', gap: '5px', opacity: currentPage === 0 ? 0.5 : 1, cursor: currentPage === 0 ? 'not-allowed' : 'pointer' }}
+                onClick={handlePrevPage}
+                disabled={currentPage === 0}
+              >
+                <ChevronLeft size={16} /> Precedente
+              </button>
+              <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 500 }}>
+                Pagina {currentPage + 1} di {totalPages}
+              </span>
+              <button 
+                className="btn btn-secondary" 
+                style={{ padding: '6px 12px', display: 'flex', alignItems: 'center', gap: '5px', opacity: currentPage === totalPages - 1 ? 0.5 : 1, cursor: currentPage === totalPages - 1 ? 'not-allowed' : 'pointer' }}
+                onClick={handleNextPage}
+                disabled={currentPage === totalPages - 1}
+              >
+                Successiva <ChevronRight size={16} />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Reader Layout Controls Panel */}
