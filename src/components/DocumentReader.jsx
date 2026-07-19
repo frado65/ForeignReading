@@ -147,6 +147,12 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
   // Click on a word
   const handleTokenClick = async (e, word, sentenceContext) => {
     e.stopPropagation();
+    
+    // Clear selection so single click clears any active drag selection
+    if (window.getSelection) {
+      window.getSelection().removeAllRanges();
+    }
+
     setActiveToken(word);
     setIsEditing(false);
     
@@ -228,6 +234,104 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
         error: true,
         context: sentenceContext
       });
+    }
+  };
+
+  const fetchTranslationForPhrase = async (text, sentenceContext) => {
+    setActiveToken(text);
+    setIsEditing(false);
+    
+    // Check if it's a single word and if we have it saved in vocabulary
+    const cleanWord = text.replace(/[^\w']/g, '').trim();
+    const isWordSaved = vocabMap[cleanWord.toLowerCase()];
+
+    if (isWordSaved && text.split(/\s+/).length === 1) {
+      setPopupData({
+        word: isWordSaved.word,
+        translation: isWordSaved.translation,
+        phonetic: '',
+        alternatives: [],
+        dictionary: [],
+        context: isWordSaved.context,
+        status: isWordSaved.status,
+        savedId: isWordSaved.id
+      });
+      setEditingTranslation(isWordSaved.translation);
+      handleSpeak(isWordSaved.word, docData?.source_language);
+      return;
+    }
+
+    setPopupData({ word: text, loading: true });
+    
+    try {
+      const response = await fetch(`${API_BASE}/translations`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          text: text,
+          sourceLanguage: docData.source_language,
+          targetLanguage: settings?.native_language || 'it'
+        })
+      });
+
+      const data = await response.json();
+
+      setPopupData({
+        word: text,
+        translation: data.mainTranslation,
+        phonetic: data.phonetic || '',
+        alternatives: data.alternatives || [],
+        dictionary: data.dictionary || [],
+        context: sentenceContext,
+        status: null,
+        savedId: null
+      });
+      setEditingTranslation(data.mainTranslation);
+
+      handleSpeak(text, docData.source_language);
+
+      if (settings?.auto_save) {
+        saveToVocabDirectly(text, data.mainTranslation, sentenceContext);
+      }
+    } catch (err) {
+      console.error(err);
+      setPopupData({
+        word: text,
+        translation: 'Errore traduzione',
+        error: true,
+        context: sentenceContext
+      });
+    }
+  };
+
+  const handleTextSelection = (e) => {
+    if (e.target.closest('.translation-popup') || e.target.closest('.reader-settings-panel')) return;
+
+    const selection = window.getSelection();
+    if (!selection) return;
+
+    const selectedText = selection.toString().trim();
+    if (selectedText.length > 0) {
+      if (selection.rangeCount > 0) {
+        const range = selection.getRangeAt(0);
+        const rect = range.getBoundingClientRect();
+        const scrollTop = window.scrollY || document.documentElement.scrollTop;
+        const scrollLeft = window.scrollX || document.documentElement.scrollLeft;
+
+        setPopupPos({
+          top: rect.bottom + scrollTop + 8,
+          left: Math.max(10, Math.min(window.innerWidth - 300, rect.left + scrollLeft - 130))
+        });
+
+        const anchorParent = selection.anchorNode.parentElement;
+        const sentenceEl = anchorParent.closest('.reader-sentence') || anchorParent.closest('.reader-paragraph');
+        const sentenceContext = sentenceEl ? sentenceEl.textContent.trim() : '';
+
+        fetchTranslationForPhrase(selectedText, sentenceContext);
+      }
     }
   };
 
@@ -388,6 +492,9 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
     const handleClose = () => {
       setActiveToken(null);
       setPopupData(null);
+      if (window.getSelection) {
+        window.getSelection().removeAllRanges();
+      }
     };
 
     window.addEventListener('click', handleClose);
@@ -453,17 +560,20 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
                       else if (vocabEntry.status === 'known') highlightClass = 'vocab-known';
                     }
 
-                    const isSelected = activeToken?.toLowerCase() === lowerWord;
+                    const isSelected = activeToken && (
+                      activeToken.toLowerCase() === lowerWord ||
+                      activeToken.toLowerCase().split(/\s+/).map(w => w.replace(/[^\w']/g, '').trim()).includes(lowerWord)
+                    );
 
                     return (
-                      <button
+                      <span
                         key={tIdx}
-                        type="button"
                         className={`reader-token ${highlightClass} ${isSelected ? 'active-selection' : ''}`}
                         onClick={(e) => handleTokenClick(e, cleanWord, sentenceContext)}
+                        style={{ cursor: 'pointer', userSelect: 'text' }}
                       >
                         {tok}
-                      </button>
+                      </span>
                     );
                   } else {
                     return <span key={tIdx} className="punctuation">{tok}</span>;
@@ -505,9 +615,8 @@ export default function DocumentReader({ token, documentId, settings, onSelectDo
           ref={readerRef}
           className={`glass-panel reader-text-wrapper font-${fontFamily} size-${fontSize === 14 ? 'small' : fontSize === 22 ? 'large' : fontSize === 26 ? 'xlarge' : 'medium'} line-${lineHeight.toString().replace('.', '-')} margin-${margins}`}
           style={{ height: '75vh', overflowY: 'auto' }}
-          onScroll={() => {
-            // debounced trigger if wanted, or just calculate on close
-          }}
+          onMouseUp={handleTextSelection}
+          onTouchEnd={handleTextSelection}
         >
           {renderTextContent()}
         </div>
